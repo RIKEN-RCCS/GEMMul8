@@ -91,6 +91,7 @@ static inline gemmul8::hook::ScaledOperandKey make_gemm_A_key(
         .op          = transa,
         .uplo        = CUBLAS_FILL_MODE_FULL,
         .diag        = CUBLAS_DIAG_NON_UNIT,
+        .routine     = gemmul8::hook::HookOp::GEMM,
         .matrix_kind = gemmul8::hook::MatrixKind::General,
         .scalar_kind = gemmul8::hook::scalar_kind_v<T>,
         .backend     = backend,
@@ -117,6 +118,7 @@ static inline gemmul8::hook::ScaledOperandKey make_gemm_B_key(
         .op          = transb,
         .uplo        = CUBLAS_FILL_MODE_FULL,
         .diag        = CUBLAS_DIAG_NON_UNIT,
+        .routine     = gemmul8::hook::HookOp::GEMM,
         .matrix_kind = gemmul8::hook::MatrixKind::General,
         .scalar_kind = gemmul8::hook::scalar_kind_v<T>,
         .backend     = backend,
@@ -411,8 +413,8 @@ static inline cublasStatus_t run_gemmul8_gemm_emulation(const GemmArgs<T> &a, co
 
     if (st != CUBLAS_STATUS_SUCCESS) return st;
 
-    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA);
-    gemmul8::hook::update_scaled_operand_locked(*sp, keyB, workB);
+    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA, ws_config.enable_skipA);
+    gemmul8::hook::update_scaled_operand_locked(*sp, keyB, workB, ws_config.enable_skipB);
 
     return CUBLAS_STATUS_SUCCESS;
 }

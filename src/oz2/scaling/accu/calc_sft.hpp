@@ -4,6 +4,7 @@
 #include "../../common/table.hpp"
 #include "../../common/threshold.hpp"
 #include "find_max.hpp"
+#include "../general/calc_sft_common.hpp"
 #include "config.hpp"
 
 namespace gemmul8::scaling::accu {
@@ -51,42 +52,61 @@ inline unsigned rowwise_sft_num_blocks(
     return required <= available ? blocks : 0U;
 }
 
-inline constexpr float mh4u_ru = -0x1.0000060000000p-1F; // -1 * round_up(0.5 / (1 - 4 * 2^-24))
-
 template <unsigned NUM_MODULI, Backend BACKEND = Backend::INT8, bool COMPLEX = false, bool HERK = false>
 __device__ __forceinline__ int32_t calc_sft(int32_t amax) {
-    if (amax == 0) return 0;
-    constexpr float log2P = common::table::log2P<Backend::INT8, NUM_MODULI, COMPLEX>;
-    const float log2amax  = __log2f(__int2float_ru(amax));
-    return __float2int_rd(__fmaf_rd(mh4u_ru, log2amax, log2P));
+    constexpr float p = common::table::log2P<Backend::INT8, NUM_MODULI, COMPLEX>;
+#if defined(__HIPCC__)
+    return calc_sft_common::accurate_int<calc_sft_common::make_key(p)>(amax);
+#else
+    return calc_sft_common::accurate<calc_sft_common::make_key(p)>(__int2float_ru(amax));
+#endif
 }
 
 template <unsigned NUM_MODULI, Backend BACKEND = Backend::FP8, bool COMPLEX = false, bool HERK = false>
 __device__ __forceinline__ int32_t calc_sft(float amax) {
-    if (amax == 0.0f) return 0;
-    constexpr float log2P = common::table::log2P<BACKEND, NUM_MODULI, COMPLEX, HERK>;
-    const float log2amax  = __log2f(amax);
-    return __float2int_rd(__fmaf_rd(mh4u_ru, log2amax, log2P));
+    constexpr float p = common::table::log2P<BACKEND, NUM_MODULI, COMPLEX, HERK>;
+    return calc_sft_common::accurate<calc_sft_common::make_key(p)>(amax);
 }
+
+template <Backend B> inline constexpr int zero_correction = B == Backend::FP8 ? 7 - maxUFP<B> : 0;
 
 template <unsigned NUM_MODULI, Backend BACKEND, bool COMPLEX>
 __device__ __forceinline__ int32_t calc_sft_with_delta(const float rank) {
-    if (rank == 0.0F) return 0;
+    if (rank == 0.0F) return zero_correction<BACKEND>;
     constexpr int exponent = fixed_sft_config<BACKEND, NUM_MODULI, COMPLEX>::exponent;
     return exponent + fixed_sft_rank_bias - int32_t(rank);
 }
 
-template <typename T, Backend BACKEND, unsigned NUM_MODULI>
+template <typename T, Backend BACKEND, unsigned NUM_MODULI, bool HERK = false>
+__host__ __device__ constexpr int max_scaled_exponent() {
+    constexpr bool COMPLEX = common::isComplex<T>;
+    if constexpr (NUM_MODULI <= common::threshold<BACKEND, COMPLEX>::S) return 30;
+    if constexpr (NUM_MODULI <= common::threshold<BACKEND, COMPLEX>::M) return 62;
+    constexpr float p = common::table::log2P<BACKEND, NUM_MODULI, COMPLEX, HERK>;
+    if constexpr (BACKEND == Backend::INT8) return 93;
+    return (std::is_same_v<common::underlying_t<T>, double> || p >= 94.0F) ? 125 : 93;
+}
+
+template <typename T, Backend BACKEND, unsigned NUM_MODULI, bool HERK = false>
 __device__ __forceinline__ int32_t fixed_sft_max_correction(const unsigned k) {
-    constexpr bool COMPLEX          = common::isComplex<T>;
-    constexpr float log2P           = common::table::log2P<BACKEND, NUM_MODULI, COMPLEX>;
-    constexpr bool fp64_mant        = std::is_same_v<common::underlying_t<T>, double> ||
-                                      (BACKEND == Backend::FP8 && log2P >= 94.0F);
-    constexpr int floating_exponent = (fp64_mant && !(BACKEND == Backend::INT8 && log2P < 94.0F)) ? 125 : 93;
-    constexpr int max_exponent      = (NUM_MODULI <= common::threshold<BACKEND, COMPLEX>::S)   ? 30
-                                      : (NUM_MODULI <= common::threshold<BACKEND, COMPLEX>::M) ? 62
-                                                                                               : floating_exponent;
-    return max_exponent - extraction_max_ufp<BACKEND, COMPLEX>(k);
+    return max_scaled_exponent<T, BACKEND, NUM_MODULI, HERK>() -
+           extraction_max_ufp<BACKEND, common::isComplex<T>>(k);
+}
+
+template <typename T, Backend BACKEND, unsigned NUM_MODULI, bool HERK = false>
+__device__ __forceinline__ int32_t bounded_sft(common::hi_t<BACKEND> amax, const unsigned k) {
+    constexpr bool COMPLEX = common::isComplex<T>;
+    constexpr float p      = common::table::log2P<BACKEND, NUM_MODULI, COMPLEX, HERK>;
+    if constexpr (zero_correction<BACKEND> != 0) {
+        if (amax == 0.0F) return zero_correction<BACKEND>;
+    }
+    const int d         = calc_sft<NUM_MODULI, BACKEND, COMPLEX, HERK>(amax);
+    constexpr int worst = int(p) + (BACKEND == Backend::INT8 ? 5 : 16);
+    if constexpr (worst <= max_scaled_exponent<T, BACKEND, NUM_MODULI, HERK>()) {
+        return d;
+    } else {
+        return min(d, fixed_sft_max_correction<T, BACKEND, NUM_MODULI, HERK>(k));
+    }
 }
 
 template <Backend BACKEND, unsigned NUM_MODULI, bool COMPLEX = false>
@@ -310,7 +330,7 @@ __global__ void calc_sft_after_rowwise(
     const unsigned row_idx = blockIdx.x * common::TILE_DIM + threadIdx.y;
     if (row_idx < m && threadIdx.x == 0) {
         const int32_t sft_pre = sftA[row_idx];
-        const int32_t sft_cor = calc_sft<NUM_MODULI, BACKEND, common::isComplex<T>>(amax);
+        const int32_t sft_cor = bounded_sft<T, BACKEND, NUM_MODULI>(amax, k);
         const int32_t sft_new = sft_pre + sft_cor;
         sftA[row_idx]         = static_cast<int16_t>(-sft_new);
     }
@@ -352,7 +372,7 @@ __global__ void calc_sft_after_colwise(
     if (threadIdx.x == 0) {
         const unsigned col_idx = blockIdx.x;
         const int32_t sft_pre  = sftA[col_idx];
-        const int32_t sft_cor  = calc_sft<NUM_MODULI, BACKEND, common::isComplex<T>>(amax);
+        const int32_t sft_cor  = bounded_sft<T, BACKEND, NUM_MODULI>(amax, k);
         const int32_t sft_new  = sft_pre + sft_cor;
         sftA[col_idx]          = static_cast<int16_t>(-sft_new);
     }
@@ -414,7 +434,7 @@ __global__ void calc_sft_after_colwise_sym(
         const common::hi_t<BACKEND> amax_pre = maxC[col_idx];
         const common::hi_t<BACKEND> amax_new = max(amax_pre, amax);
         const int32_t sft_pre                = sftA[col_idx];
-        const int32_t sft_cor                = calc_sft<NUM_MODULI, BACKEND, common::isComplex<T>, HERK>(amax_new);
+        const int32_t sft_cor                = bounded_sft<T, BACKEND, NUM_MODULI, HERK>(amax_new, k);
         const int32_t sft_new                = sft_pre + sft_cor;
         sftA[col_idx]                        = static_cast<int16_t>(-sft_new);
     }
@@ -636,6 +656,7 @@ template <typename T, Backend BACKEND, unsigned NUM_MODULI>
 __global__ void calc_sft_after_rowwise_reduce(
     const unsigned m,
     const unsigned num_col_blocks,
+    const unsigned k,
     const common::hi_t<BACKEND> *const __restrict__ partial_amax,
     int16_t *const __restrict__ sftA //
 ) {
@@ -654,7 +675,7 @@ __global__ void calc_sft_after_rowwise_reduce(
 
         if (threadIdx.x == 0) {
             const int32_t sft_pre = sftA[row_idx];
-            const int32_t sft_cor = calc_sft<NUM_MODULI, BACKEND, common::isComplex<T>>(amax);
+            const int32_t sft_cor = bounded_sft<T, BACKEND, NUM_MODULI>(amax, k);
             const int32_t sft_new = sft_pre + sft_cor;
             sftA[row_idx]         = static_cast<int16_t>(-sft_new);
         }
@@ -697,7 +718,7 @@ inline void calc_sft_after_rowwise_launch(
 
     calc_sft_after_rowwise_reduce<T, BACKEND, NUM_MODULI>
         <<<grid_reduce, threads_reduce, 0, stream>>>(
-            m, num_col_blocks, partial_amax, sftA);
+            m, num_col_blocks, k, partial_amax, sftA);
 }
 
 template <typename T, Backend BACKEND, unsigned NUM_MODULI, cublasFillMode_t UPLO>

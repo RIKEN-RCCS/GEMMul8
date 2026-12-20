@@ -1,5 +1,6 @@
 #pragma once
 #include "../../common/common.hpp"
+#include "../general/calc_sft_common.hpp"
 #include "../../common/table.hpp"
 #include "../general/helper_triangular.hpp"
 #include "../general/helper_hermitian.hpp"
@@ -97,7 +98,7 @@ __device__ __forceinline__ common::underlying_t<T> find_amax_tile(
 
             const unsigned row_base   = row_idx - threadIdx.x;
             constexpr unsigned unit   = (DIAG == CUBLAS_DIAG_UNIT) ? 1U : 0U;
-            const unsigned full_begin = row_base + common::TILE_DIM - 1U + unit;
+            const unsigned full_begin = row_base + common::TILE_DIM - 1U + (HERM ? 1U : unit);
             const unsigned diag_end   = min(n, full_begin);
 
             for (unsigned col = row_base + threadIdx.y; col < diag_end; col += blockDim.y) {
@@ -116,7 +117,7 @@ __device__ __forceinline__ common::underlying_t<T> find_amax_tile(
         } else if constexpr (UPLO == CUBLAS_FILL_MODE_LOWER) {
 
             const unsigned row_base      = row_idx - threadIdx.x;
-            constexpr unsigned keep_diag = (DIAG == CUBLAS_DIAG_UNIT) ? 0U : 1U;
+            constexpr unsigned keep_diag = (HERM || DIAG == CUBLAS_DIAG_UNIT) ? 0U : 1U;
             constexpr unsigned unit      = (DIAG == CUBLAS_DIAG_UNIT) ? 1U : 0U;
             const unsigned full_end      = min(n, row_base + keep_diag);
             const unsigned diag_end      = min(n, row_base + common::TILE_DIM);
@@ -532,7 +533,7 @@ __device__ __forceinline__ common::underlying_t<T> find_amax_tile_range(
 
             const unsigned row_base   = row_idx - threadIdx.x;
             constexpr unsigned unit   = (DIAG == CUBLAS_DIAG_UNIT) ? 1U : 0U;
-            const unsigned full_begin = row_base + common::TILE_DIM - 1U + unit;
+            const unsigned full_begin = row_base + common::TILE_DIM - 1U + (HERM ? 1U : unit);
 
             const unsigned diag_begin = max(col_begin, row_base);
             const unsigned diag_end   = min(col_end, min(n, full_begin));
@@ -555,7 +556,7 @@ __device__ __forceinline__ common::underlying_t<T> find_amax_tile_range(
         } else if constexpr (UPLO == CUBLAS_FILL_MODE_LOWER) {
 
             const unsigned row_base      = row_idx - threadIdx.x;
-            constexpr unsigned keep_diag = (DIAG == CUBLAS_DIAG_UNIT) ? 0U : 1U;
+            constexpr unsigned keep_diag = (HERM || DIAG == CUBLAS_DIAG_UNIT) ? 0U : 1U;
             constexpr unsigned unit      = (DIAG == CUBLAS_DIAG_UNIT) ? 1U : 0U;
             const unsigned full_end      = min(n, row_base + keep_diag);
             const unsigned diag_end0     = min(n, row_base + common::TILE_DIM);
@@ -926,16 +927,7 @@ __device__ __forceinline__ common::hi_t<BACKEND> find_max_tile_range(
 // zero is reserved for a zero product bound.
 inline constexpr int fixed_sft_rank_bias = 65536;
 
-__host__ __device__ constexpr uint32_t fixed_sft_mantissa(const double fraction) {
-    if (fraction == 0.0) return 0x800000U;
-    const double x = fraction * 0x1.62e42fefa39efp-1; // fraction * ln(2)
-    double term = 1.0, sum = 1.0;
-    for (unsigned i = 1; i <= 18; ++i) {
-        term *= x / double(i);
-        sum += term;
-    }
-    return uint32_t((sum - 0x1p-40) * 0x1p23);
-}
+using calc_sft_common::fixed_sft_mantissa;
 
 template <Backend BACKEND, unsigned NUM_MODULI, bool COMPLEX>
 struct fixed_sft_config {

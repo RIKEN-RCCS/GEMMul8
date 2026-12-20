@@ -66,6 +66,7 @@ static inline gemmul8::hook::ScaledOperandKey make_herkx_operand_key(
     int64_t n,
     int64_t k,
     int64_t ld,
+    cublasFillMode_t uplo,
     cublasOperation_t trans,
     int num_moduli,
     bool fastmode,
@@ -76,8 +77,9 @@ static inline gemmul8::hook::ScaledOperandKey make_herkx_operand_key(
         .cols        = static_cast<size_t>(k),
         .ld          = static_cast<size_t>(ld),
         .op          = trans,
-        .uplo        = CUBLAS_FILL_MODE_FULL,
+        .uplo        = fastmode ? CUBLAS_FILL_MODE_FULL : uplo,
         .diag        = CUBLAS_DIAG_NON_UNIT,
+        .routine     = gemmul8::hook::HookOp::HERKX,
         .matrix_kind = gemmul8::hook::MatrixKind::General,
         .scalar_kind = gemmul8::hook::scalar_kind_v<T>,
         .backend     = backend,
@@ -310,11 +312,11 @@ static inline cublasStatus_t run_gemmul8_herkx_emulation(const HerkxArgs<T> &a, 
     int8_t *workC = reinterpret_cast<int8_t *>(workC_raw);
 
     const auto keyA = make_herkx_operand_key<T>(
-        a.A, a.n, a.k, a.lda, a.trans,
+        a.A, a.n, a.k, a.lda, a.uplo, a.trans,
         env.num_moduli, env.fastmode, env.backend);
 
     const auto keyB = make_herkx_operand_key<T>(
-        a.B, a.n, a.k, a.ldb, a.trans,
+        a.B, a.n, a.k, a.ldb, a.uplo, a.trans,
         env.num_moduli, env.fastmode, env.backend);
 
     const bool skipA = gemmul8::hook::can_skip_scaled_operand_locked(*sp, keyA, workA, ws_config.enable_skipA);
@@ -338,8 +340,8 @@ static inline cublasStatus_t run_gemmul8_herkx_emulation(const HerkxArgs<T> &a, 
 
     if (st != CUBLAS_STATUS_SUCCESS) return st;
 
-    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA);
-    gemmul8::hook::update_scaled_operand_locked(*sp, keyB, workB);
+    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA, ws_config.enable_skipA);
+    gemmul8::hook::update_scaled_operand_locked(*sp, keyB, workB, ws_config.enable_skipB);
 
     return CUBLAS_STATUS_SUCCESS;
 }

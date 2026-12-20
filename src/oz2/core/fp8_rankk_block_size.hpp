@@ -141,8 +141,10 @@ inline double fp8_rankk_block_bytes(size_t n, size_t k, const BlockSize2D &b,
 }
 
 template <Func F, typename TA, typename TB, typename TC, unsigned N, class Fits>
-inline BlockSize2D find_block_size_rankk_fp8(size_t n, size_t k, bool fastmode,
-                                             cublasFillMode_t uplo, int &arch, Fits &&fits) {
+inline BlockSize2D find_block_size_rankk_fp8(
+    size_t n, size_t k, bool fastmode,
+    cublasFillMode_t uplo, Fits &&fits //
+) {
     constexpr bool Rank2  = F == Func::syr2k || F == Func::her2k;
     const auto current    = find_block_size_rankk<Backend::FP8, N>(n, k, Rank2, fits);
     constexpr size_t safe = F == Func::herk
@@ -154,16 +156,11 @@ inline BlockSize2D find_block_size_rankk_fp8(size_t n, size_t k, bool fastmode,
         performance_class(candidate.xB, BLOCK_TARGET_MN) < performance_class(current.xB, BLOCK_TARGET_MN)) {
         return current;
     }
-    const size_t inner = common::block_size<F>(arch, CUBLAS_FILL_MODE_FULL, CUBLAS_FILL_MODE_FULL);
-    double old_bytes   = fp8_rankk_block_bytes<F, TA, TB, TC, N, common::isCUDA>(
-        n, k, current, fastmode, uplo, inner);
-    if constexpr (common::isCUDA && common::isComplex<TA> && !common::fp8_plan::mixed_complex(N)) {
-        old_bytes = std::min(old_bytes,
-                             fp8_rankk_block_bytes<F, TA, TB, TC, N, false>(n, k, current, fastmode, uplo, inner));
-    }
-    const double new_bytes = fp8_rankk_block_bytes<F, TA, TB, TC, N, common::isCUDA>(
-        n, k, candidate, fastmode, uplo, inner);
-    return new_bytes < old_bytes ? candidate : current;
+    const size_t inner  = fp8_cost_tile<F>();
+    const auto estimate = [&]<bool SharedSegments>(const BlockSize2D &b) {
+        return fp8_rankk_block_bytes<F, TA, TB, TC, N, SharedSegments>(n, k, b, fastmode, uplo, inner);
+    };
+    return fp8_safe_block_reduces_traffic<TA, N>(current, candidate, estimate) ? candidate : current;
 }
 
 } // namespace gemmul8::oz2::core

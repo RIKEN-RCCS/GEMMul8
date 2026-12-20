@@ -75,6 +75,7 @@ static inline gemmul8::hook::ScaledOperandKey make_hemm_A_key(
     const void *A,
     int64_t order,
     int64_t lda,
+    cublasSideMode_t side,
     cublasFillMode_t uplo,
     int num_moduli,
     bool fastmode,
@@ -88,6 +89,7 @@ static inline gemmul8::hook::ScaledOperandKey make_hemm_A_key(
         .op          = CUBLAS_OP_N,
         .uplo        = uplo,
         .diag        = CUBLAS_DIAG_NON_UNIT,
+        .routine     = gemmul8::hook::hook_op_from_hemm_side(side),
         .matrix_kind = gemmul8::hook::MatrixKind::Hermitian,
         .scalar_kind = gemmul8::hook::scalar_kind_v<T>,
         .backend     = backend,
@@ -102,6 +104,7 @@ static inline gemmul8::hook::ScaledOperandKey make_hemm_B_key(
     int64_t m,
     int64_t n,
     int64_t ldb,
+    cublasSideMode_t side,
     int num_moduli,
     bool fastmode,
     gemmul8::Backend backend //
@@ -114,6 +117,7 @@ static inline gemmul8::hook::ScaledOperandKey make_hemm_B_key(
         .op          = CUBLAS_OP_N,
         .uplo        = CUBLAS_FILL_MODE_FULL,
         .diag        = CUBLAS_DIAG_NON_UNIT,
+        .routine     = gemmul8::hook::hook_op_from_hemm_side(side),
         .matrix_kind = gemmul8::hook::MatrixKind::General,
         .scalar_kind = gemmul8::hook::scalar_kind_v<T>,
         .backend     = backend,
@@ -367,11 +371,11 @@ static inline cublasStatus_t run_gemmul8_hemm_emulation(const HemmArgs<T> &a, co
     const int64_t orderA = hemm_order_A(a.side, a.m, a.n);
 
     const auto keyA = make_hemm_A_key<T>(
-        a.A, orderA, a.lda, a.uplo,
+        a.A, orderA, a.lda, a.side, a.uplo,
         env.num_moduli, env.fastmode, env.backend);
 
     const auto keyB = make_hemm_B_key<T>(
-        a.B, a.m, a.n, a.ldb,
+        a.B, a.m, a.n, a.ldb, a.side,
         env.num_moduli, env.fastmode, env.backend);
 
     const bool skipA = gemmul8::hook::can_skip_scaled_operand_locked(*sp, keyA, workA, ws_config.enable_skipA);
@@ -395,8 +399,8 @@ static inline cublasStatus_t run_gemmul8_hemm_emulation(const HemmArgs<T> &a, co
 
     if (st != CUBLAS_STATUS_SUCCESS) return st;
 
-    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA);
-    gemmul8::hook::update_scaled_operand_locked(*sp, keyB, workB);
+    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA, ws_config.enable_skipA);
+    gemmul8::hook::update_scaled_operand_locked(*sp, keyB, workB, ws_config.enable_skipB);
 
     return CUBLAS_STATUS_SUCCESS;
 }

@@ -16,11 +16,6 @@
 
 namespace gemmul8 {
 
-#define WORKSIZE_OZ1(F)              \
-    if constexpr (FUNC == Func::F) { \
-        return 0;                    \
-    }
-
 #define WORKSIZE_OZ2(F)                               \
     if constexpr (FUNC == Func::F) {                  \
         return oz2::F::workSize<is_Complex, BACKEND>( \
@@ -35,31 +30,32 @@ size_t workSize(
     bool enable_skip_scalA, bool enable_skip_scalB,
     size_t *workSizeA, size_t *workSizeB, bool fastmode //
 ) {
-    if (NUM_MODULI > 0) {
-        WORKSIZE_OZ2(gemm)
-        WORKSIZE_OZ2(symm)
-        WORKSIZE_OZ2(syrk)
-        WORKSIZE_OZ2(syr2k)
-        WORKSIZE_OZ2(syrkx)
-        WORKSIZE_OZ2(hemm)
-        WORKSIZE_OZ2(herk)
-        WORKSIZE_OZ2(her2k)
-        WORKSIZE_OZ2(herkx)
-        WORKSIZE_OZ2(trmm)
-        WORKSIZE_OZ2(trtrmm)
-    } else {
-        WORKSIZE_OZ1(gemm)
-        WORKSIZE_OZ1(symm)
-        WORKSIZE_OZ1(syrk)
-        WORKSIZE_OZ1(syr2k)
-        WORKSIZE_OZ1(syrkx)
-        WORKSIZE_OZ1(hemm)
-        WORKSIZE_OZ1(herk)
-        WORKSIZE_OZ1(her2k)
-        WORKSIZE_OZ1(herkx)
-        WORKSIZE_OZ1(trmm)
-        WORKSIZE_OZ1(trtrmm)
+    if (NUM_MODULI < 2 || NUM_MODULI > 20) {
+        if (workSizeA) *workSizeA = 0;
+        if (workSizeB) *workSizeB = 0;
+        return 0;
     }
+
+    if constexpr (FUNC == Func::symm || FUNC == Func::hemm || FUNC == Func::trmm) {
+        // A is always the structured operand in the public API. For RIGHT
+        // the product kernel expects (B, A), including reuse flags and sizes.
+        if (k == n && m != n) {
+            std::swap(enable_skip_scalA, enable_skip_scalB);
+            std::swap(workSizeA, workSizeB);
+        }
+    }
+
+    WORKSIZE_OZ2(gemm)
+    WORKSIZE_OZ2(symm)
+    WORKSIZE_OZ2(syrk)
+    WORKSIZE_OZ2(syr2k)
+    WORKSIZE_OZ2(syrkx)
+    WORKSIZE_OZ2(hemm)
+    WORKSIZE_OZ2(herk)
+    WORKSIZE_OZ2(her2k)
+    WORKSIZE_OZ2(herkx)
+    WORKSIZE_OZ2(trmm)
+    WORKSIZE_OZ2(trtrmm)
 
     return 0;
 }
@@ -71,6 +67,7 @@ inline size_t workSizeTrsm_impl(
     int NUM_MODULI,
     int nB_override //
 ) {
+    if (NUM_MODULI < 2 || NUM_MODULI > 20) return 0;
     if (side == CUBLAS_SIDE_LEFT) {
         return oz2::trsm::workSize_left<T, BACKEND>(m, n, NUM_MODULI, nB_override);
     }
@@ -105,6 +102,5 @@ size_t workSizeTrsmLt(
 }
 
 #undef WORKSIZE_OZ2
-#undef WORKSIZE_OZ1
 
 } // namespace gemmul8

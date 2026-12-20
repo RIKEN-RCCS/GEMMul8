@@ -73,7 +73,7 @@ __device__ __forceinline__ common::underlying_t<T> calc_nrm_tile(
 
             const unsigned row_base   = row_idx - threadIdx.x;
             constexpr unsigned unit   = (DIAG == CUBLAS_DIAG_UNIT) ? 1U : 0U;
-            const unsigned full_begin = row_base + common::TILE_DIM - 1U + unit;
+            const unsigned full_begin = row_base + common::TILE_DIM - 1U + (HERM ? 1U : unit);
             const unsigned diag_end   = min(n, full_begin);
 
             for (unsigned col = row_base + threadIdx.y; col < diag_end; col += blockDim.y) {
@@ -91,7 +91,7 @@ __device__ __forceinline__ common::underlying_t<T> calc_nrm_tile(
         } else if constexpr (UPLO == CUBLAS_FILL_MODE_LOWER) {
 
             const unsigned row_base      = row_idx - threadIdx.x;
-            constexpr unsigned keep_diag = (DIAG == CUBLAS_DIAG_UNIT) ? 0U : 1U;
+            constexpr unsigned keep_diag = (HERM || DIAG == CUBLAS_DIAG_UNIT) ? 0U : 1U;
             constexpr unsigned unit      = (DIAG == CUBLAS_DIAG_UNIT) ? 1U : 0U;
             const unsigned full_end      = min(n, row_base + keep_diag);
             const unsigned diag_end      = min(n, row_base + common::TILE_DIM);
@@ -151,16 +151,16 @@ __device__ __forceinline__ common::underlying_t<T> calc_nrm_tile_range(
 
             const unsigned row_base   = row_idx - threadIdx.x;
             constexpr unsigned unit   = (DIAG == CUBLAS_DIAG_UNIT) ? 1U : 0U;
-            const unsigned full_begin = row_base + common::TILE_DIM - 1U + unit;
+            const unsigned full_begin = row_base + common::TILE_DIM - 1U + (HERM ? 1U : unit);
 
             const unsigned diag_begin = max(col_begin, row_base);
             const unsigned diag_end   = min(col_end, min(n, full_begin));
 
             for (unsigned col = diag_begin + threadIdx.y; col < diag_end; col += blockDim.y) {
                 if (row_idx + unit <= col) {
-                    T val       = row_ptr[col * lda];
-                    val         = general::hemm_diag_value<HERM, T>(val, row_idx, col);
-                    sum         = common::Tsqr_add_ru<T>(val, sum);
+                    T val = row_ptr[col * lda];
+                    val   = general::hemm_diag_value<HERM, T>(val, row_idx, col);
+                    sum   = common::Tsqr_add_ru<T>(val, sum);
                 }
             }
 
@@ -173,7 +173,7 @@ __device__ __forceinline__ common::underlying_t<T> calc_nrm_tile_range(
         } else if constexpr (UPLO == CUBLAS_FILL_MODE_LOWER) {
 
             const unsigned row_base      = row_idx - threadIdx.x;
-            constexpr unsigned keep_diag = (DIAG == CUBLAS_DIAG_UNIT) ? 0U : 1U;
+            constexpr unsigned keep_diag = (HERM || DIAG == CUBLAS_DIAG_UNIT) ? 0U : 1U;
             constexpr unsigned unit      = (DIAG == CUBLAS_DIAG_UNIT) ? 1U : 0U;
             const unsigned full_end      = min(n, row_base + keep_diag);
             const unsigned diag_end0     = min(n, row_base + common::TILE_DIM);
@@ -189,9 +189,9 @@ __device__ __forceinline__ common::underlying_t<T> calc_nrm_tile_range(
             const unsigned diag_end   = min(col_end, diag_end0);
             for (unsigned col = diag_begin + threadIdx.y; col < diag_end; col += blockDim.y) {
                 if (col + unit <= row_idx) {
-                    T val       = row_ptr[col * lda];
-                    val         = general::hemm_diag_value<HERM, T>(val, row_idx, col);
-                    sum         = common::Tsqr_add_ru<T>(val, sum);
+                    T val = row_ptr[col * lda];
+                    val   = general::hemm_diag_value<HERM, T>(val, row_idx, col);
+                    sum   = common::Tsqr_add_ru<T>(val, sum);
                 }
             }
 
@@ -207,7 +207,7 @@ __device__ __forceinline__ common::underlying_t<T> calc_nrm_tile_range(
     ssum[threadIdx.y][threadIdx.x] = sum;
     __syncthreads();
 
-    sum    = ssum[threadIdx.x][threadIdx.y];
+    sum = ssum[threadIdx.x][threadIdx.y];
     return common::inner_warp_sum<U, common::TILE_DIM>(sum);
 }
 

@@ -39,13 +39,14 @@ __device__ __forceinline__ T r2k_update(const TAlpha alpha, const T Dij, const T
 // C_new = update + beta*C_old
 template <bool HER2K, typename T, typename TBeta>
 __device__ __forceinline__ T r2k_add_beta(const T update, const TBeta beta, const T *C_old, const bool diag) {
-    T C_new = update;
-    if (!is_zero(beta)) C_new = common::Taxpy<T, TBeta>(beta, *C_old, update);
     if constexpr (HER2K) {
-        using U = common::underlying_t<T>;
-        C_new.y = (diag) ? common::Tconst<U>::zero() : C_new.y;
+        if (diag) {
+            using U      = common::underlying_t<T>;
+            const U real = is_zero(beta) ? update.x : common::Taxpy<U, TBeta>(beta, C_old->x, update.x);
+            return T{real, U(0)};
+        }
     }
-    return C_new;
+    return is_zero(beta) ? update : common::Taxpy<T, TBeta>(beta, *C_old, update);
 }
 
 // c_new = alpha*D + beta*c_old
@@ -57,12 +58,14 @@ __device__ __forceinline__ T r2k_update_special_offdiag(const T Dij, const T Dji
 
 template <bool HER2K, typename T, int ALPHA, int BETA>
 __device__ __forceinline__ T r2k_update_special(const T Dij, const T Dji, const T *C_old, const bool diag) {
-    T C_new = r2k_update_special_offdiag<HER2K, T, ALPHA, BETA>(Dij, Dji, C_old);
     if constexpr (HER2K) {
-        using U = common::underlying_t<T>;
-        C_new.y = (diag) ? common::Tconst<U>::zero() : C_new.y;
+        if (diag) {
+            using U      = common::underlying_t<T>;
+            const U real = Taxpby_special<U, ALPHA, BETA>(Dij.x + Dji.x, &C_old->x);
+            return T{real, U(0)};
+        }
     }
-    return C_new;
+    return r2k_update_special_offdiag<HER2K, T, ALPHA, BETA>(Dij, Dji, C_old);
 }
 
 template <bool HER2K, typename T, Backend BACKEND, unsigned NUM_MODULI,

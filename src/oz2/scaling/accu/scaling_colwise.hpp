@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config.hpp"
 #include "../general/scaling_general_declaration.hpp"
 
 namespace gemmul8::scaling::accu {
@@ -116,6 +117,13 @@ inline void scaling_colwise_launch(
         }
 
         if (rows4 == 0U || cols_grid == 0U) return;
+
+        if (cols_grid > 65535U * general::threads_y_colwise_full_tiled) {
+            scaling_colwise<T, BACKEND, NUM_MODULI, UPLO, DIAG, CONJ, HERK>
+                <<<cols_grid, threads_accu, 0, stream>>>(
+                    rows_A, A, lda, A_lo, lda_lo4, incA_lo4, sftA);
+            return;
+        }
 
         const dim3 grid(
             (rows4 + general::threads_x_colwise_full_tiled - 1U) / general::threads_x_colwise_full_tiled,

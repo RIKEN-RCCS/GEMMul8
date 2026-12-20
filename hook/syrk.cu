@@ -71,6 +71,7 @@ static inline gemmul8::hook::ScaledOperandKey make_syrk_A_key(
     int64_t n,
     int64_t k,
     int64_t lda,
+    cublasFillMode_t uplo,
     cublasOperation_t trans,
     int num_moduli,
     bool fastmode,
@@ -81,8 +82,9 @@ static inline gemmul8::hook::ScaledOperandKey make_syrk_A_key(
         .cols        = static_cast<size_t>(k),
         .ld          = static_cast<size_t>(lda),
         .op          = trans,
-        .uplo        = CUBLAS_FILL_MODE_FULL,
+        .uplo        = fastmode ? CUBLAS_FILL_MODE_FULL : uplo,
         .diag        = CUBLAS_DIAG_NON_UNIT,
+        .routine     = gemmul8::hook::HookOp::SYRK,
         .matrix_kind = gemmul8::hook::MatrixKind::General,
         .scalar_kind = gemmul8::hook::scalar_kind_v<T>,
         .backend     = backend,
@@ -301,7 +303,7 @@ static inline cublasStatus_t run_gemmul8_syrk_emulation(const SyrkArgs<T> &a, co
     int8_t *workC = reinterpret_cast<int8_t *>(workC_raw);
 
     const auto keyA = make_syrk_A_key<T>(
-        a.A, a.n, a.k, a.lda, a.trans,
+        a.A, a.n, a.k, a.lda, a.uplo, a.trans,
         env.num_moduli, env.fastmode, env.backend);
 
     const bool skipA = gemmul8::hook::can_skip_scaled_operand_locked(*sp, keyA, workA, ws_config.enable_skipA);
@@ -323,7 +325,7 @@ static inline cublasStatus_t run_gemmul8_syrk_emulation(const SyrkArgs<T> &a, co
 
     if (st != CUBLAS_STATUS_SUCCESS) return st;
 
-    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA);
+    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA, ws_config.enable_skipA);
 
     return CUBLAS_STATUS_SUCCESS;
 }

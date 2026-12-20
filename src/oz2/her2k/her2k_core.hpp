@@ -76,7 +76,7 @@ std::vector<double> run(
     const core::BlockSize2D block = [&] {
         if constexpr (BACKEND == Backend::FP8) {
             return core::find_block_size_rankk_fp8<Func::her2k, TA, TB, TC, NUM_MODULI>(
-                n, k, fastmode, UPLO_C, handle.arch, fits);
+                n, k, fastmode, UPLO_C, fits);
         } else {
             return core::find_block_size_rankk<BACKEND, NUM_MODULI>(n, k, true, fits);
         }

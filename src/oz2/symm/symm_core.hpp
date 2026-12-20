@@ -91,7 +91,7 @@ std::vector<double> run(
     const core::BlockSize2D block = [&] {
         if constexpr (BACKEND == Backend::FP8) {
             return core::find_block_size_structured_fp8<TSym, TFull, TC, NUM_MODULI, false>(
-                s, f, left, false, false, fastmode, fits, [] { return 1U; });
+                s, f, left, false, false, fastmode, fits);
         } else {
             return core::find_block_size_structured(s, f, false, fits);
         }

@@ -136,8 +136,8 @@
  * NOTE:
  *
  *   - GEMMUL8_SKIP_SCALE_A and GEMMUL8_SKIP_SCALE_B are global switches.
- *     They are not operation-specific because the skip-scaling cache is
- *     keyed by operand metadata rather than by routine family.
+ *     The hook caches an operand only when reuse is enabled for that operand.
+ *     Its key includes the routine and, where applicable, the side.
  *
  *   - Skip scaling relies on pointer identity and operand metadata;
  *     matrix contents are not checked.
@@ -338,6 +338,10 @@ struct ScaledOperandKey {
     cublasFillMode_t uplo = CUBLAS_FILL_MODE_FULL;
     cublasDiagType_t diag = CUBLAS_DIAG_NON_UNIT;
 
+    // The same user flags can imply different packing (e.g. GEMM vs. SYR2K).
+    // HookOp also distinguishes LEFT and RIGHT for SYMM, HEMM and TRMM.
+    HookOp routine = HookOp::GEMM;
+
     MatrixKind matrix_kind = MatrixKind::General;
     ScalarKind scalar_kind = ScalarKind::D;
 
@@ -353,6 +357,7 @@ struct ScaledOperandKey {
                a.op == b.op &&
                a.uplo == b.uplo &&
                a.diag == b.diag &&
+               a.routine == b.routine &&
                a.matrix_kind == b.matrix_kind &&
                a.scalar_kind == b.scalar_kind &&
                a.backend == b.backend &&
@@ -388,7 +393,6 @@ struct HandleState {
     cublasLtHandle_t lt = nullptr;
 
     std::array<ScaledOperandEntry, 2> scaled_operands{};
-    unsigned next_scaled_slot = 0;
 
     cudaStream_t last_stream = nullptr;
     cudaEvent_t last_event   = nullptr;
@@ -416,23 +420,19 @@ inline bool can_skip_scaled_operand_locked(
 inline void update_scaled_operand_locked(
     HandleState &st,
     const ScaledOperandKey &key,
-    int8_t *work //
+    int8_t *work,
+    bool cacheable //
 ) {
     if (!work) return;
 
+    auto &entry = st.scaled_operands[work == st.workA ? 0U : 1U];
+    entry       = cacheable ? ScaledOperandEntry{true, key, work} : ScaledOperandEntry{};
+}
+
+inline void invalidate_scaled_operand_input_locked(HandleState &st, const void *input) {
     for (auto &entry : st.scaled_operands) {
-        if (entry.valid && entry.work == work) {
-            entry.key = key;
-            return;
-        }
+        if (entry.valid && entry.key.ptr == input) entry = ScaledOperandEntry{};
     }
-
-    auto &entry = st.scaled_operands[st.next_scaled_slot % st.scaled_operands.size()];
-    entry.valid = true;
-    entry.key   = key;
-    entry.work  = work;
-
-    ++st.next_scaled_slot;
 }
 
 inline void invalidate_scaled_operand_work_locked(
@@ -450,7 +450,6 @@ inline void clear_scaled_operands_locked(HandleState &st) {
     for (auto &entry : st.scaled_operands) {
         entry = ScaledOperandEntry{};
     }
-    st.next_scaled_slot = 0;
 }
 
 static inline std::shared_ptr<HandleState> get_state(cublasHandle_t h) {
@@ -467,6 +466,21 @@ static inline std::shared_ptr<HandleState> find_state(cublasHandle_t h) {
     std::lock_guard<std::mutex> g(g_state_map_mtx);
     const auto it = g_state_map.find(h);
     return (it == g_state_map.end()) ? nullptr : it->second;
+}
+
+// Native in-place TRMM and TRSM can overwrite an input cached by an earlier call.
+template <typename NativeCall>
+static inline cublasStatus_t call_native_inplace(
+    cublasHandle_t handle, const void *input, int64_t m, int64_t n, NativeCall &call_native //
+) {
+    if (!input || m <= 0 || n <= 0) return call_native();
+    auto sp = find_state(handle);
+    if (!sp) return call_native();
+
+    std::lock_guard<std::mutex> lk(sp->mtx);
+    const auto status = call_native();
+    if (status == CUBLAS_STATUS_SUCCESS) invalidate_scaled_operand_input_locked(*sp, input);
+    return status;
 }
 
 static inline void erase_state(cublasHandle_t h) {

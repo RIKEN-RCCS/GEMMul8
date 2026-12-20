@@ -12,7 +12,7 @@ inline size_t workSize(
 ) {
     static_assert(is_Complex, "hemm requires complex input type.");
     constexpr common::MatMulKind KIND = common::MatMulKind::Gemm;
-    return core::workSize<is_Complex, BACKEND, KIND>(
+    return core::workSize<is_Complex, BACKEND, KIND, true>(
         m, n, k, NUM_MODULI, enable_skip_scalA, enable_skip_scalB, workSizeA, workSizeB, fastmode);
 }
 

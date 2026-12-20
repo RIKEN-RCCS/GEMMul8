@@ -64,6 +64,28 @@ inline double fp8_gemm_block_bytes(
     return bytes;
 }
 
+template <typename T, unsigned N, class Block, class Estimate>
+inline bool fp8_safe_block_reduces_traffic(
+    const Block &current,
+    const Block &candidate,
+    Estimate estimate //
+) {
+    double bytes = estimate.template operator()<true>(current);
+    if constexpr (common::isComplex<T> && !common::fp8_plan::mixed_complex(N)) {
+        bytes = std::min(bytes, estimate.template operator()<false>(current));
+    }
+    return estimate.template operator()<true>(candidate) < bytes;
+}
+
+// Use the default tile for cost estimates. Execution still tunes tiles per GPU.
+template <Func F>
+inline size_t fp8_cost_tile(
+    cublasFillMode_t a = CUBLAS_FILL_MODE_FULL,
+    cublasFillMode_t b = CUBLAS_FILL_MODE_FULL //
+) {
+    return common::block_size_setting<F>(0, a, b);
+}
+
 template <typename TA, typename TB, typename TC, unsigned N>
 inline bool prefer_fp8_safe_block(
     size_t m, size_t n, size_t k,
@@ -76,13 +98,10 @@ inline bool prefer_fp8_safe_block(
     };
     if (mn_class(candidate) < mn_class(current)) return false;
 
-    double old_bytes = fp8_gemm_block_bytes<TA, TB, TC, N, common::isCUDA>(m, n, k, current, fastmode);
-    if constexpr (common::isCUDA && common::isComplex<TA> && !common::fp8_plan::mixed_complex(N)) {
-        old_bytes = std::min(old_bytes,
-                             fp8_gemm_block_bytes<TA, TB, TC, N, false>(m, n, k, current, fastmode));
-    }
-    const double new_bytes = fp8_gemm_block_bytes<TA, TB, TC, N, common::isCUDA>(m, n, k, candidate, fastmode);
-    return new_bytes < old_bytes;
+    const auto estimate = [&]<bool SharedSegments>(const BlockSize3D &b) {
+        return fp8_gemm_block_bytes<TA, TB, TC, N, SharedSegments>(m, n, k, b, fastmode);
+    };
+    return fp8_safe_block_reduces_traffic<TA, N>(current, candidate, estimate);
 }
 
 template <typename TA, typename TB, typename TC, unsigned N, class WorkSize>

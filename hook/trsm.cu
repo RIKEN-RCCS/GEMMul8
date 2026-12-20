@@ -290,6 +290,7 @@ static inline cublasStatus_t run_gemmul8_trsm_emulation(const TrsmArgs<T> &a, co
         work_raw,
         stream);
 
+    if (st == CUBLAS_STATUS_SUCCESS) gemmul8::hook::invalidate_scaled_operand_input_locked(*sp, a.B);
     return st;
 }
 
@@ -320,11 +321,13 @@ static inline cublasStatus_t trsm_common_impl(
     env.num_moduli = dummy_num_moduli;
     env.fastmode   = dummy_fastmode;
     env.backend    = gemmul8::hook::requested_backend(OP);
-    if (!gemmul8::hook::backend_is_built(env.backend)) return call_native();
 
     constexpr int num_moduli_min = 2;
     constexpr int num_moduli_max = gemmul8::hook::num_moduli_threshold<T>;
-    if (env.num_moduli < num_moduli_min || num_moduli_max < env.num_moduli) return call_native();
+    if (!gemmul8::hook::backend_is_built(env.backend) ||
+        env.num_moduli < num_moduli_min || num_moduli_max < env.num_moduli) {
+        return gemmul8::hook::call_native_inplace(handle, B, m, n, call_native);
+    }
 
     if (m < 0 || n < 0) return CUBLAS_STATUS_INVALID_VALUE;
     if (m == 0 || n == 0) return CUBLAS_STATUS_SUCCESS;

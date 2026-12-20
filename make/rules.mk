@@ -104,4 +104,6 @@ endef
 
 $(foreach f,$(CU_SRC) $(HOOK_SRC),$(eval $(call COMPILE_CU,$(f))))
 
+$(HOOK_OBJ): $(HOOK_DIR)/common.hpp
+
 endif

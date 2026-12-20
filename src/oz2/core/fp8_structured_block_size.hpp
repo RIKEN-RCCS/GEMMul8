@@ -91,10 +91,10 @@ inline double fp8_structured_block_bytes(
 }
 
 template <typename TStructured, typename TFull, typename TC, unsigned N,
-          bool Triangular, class Fits, class InnerBlock>
+          bool Triangular, class Fits>
 inline BlockSize2D find_block_size_structured_fp8(
     size_t s, size_t f, bool left, bool upper, bool unit, bool fastmode,
-    Fits &&fits, InnerBlock &&inner_block //
+    Fits &&fits //
 ) {
     const auto current    = find_block_size_structured(s, f, Triangular, fits);
     constexpr size_t safe = fp8_k_safe_v<N, common::isComplex<TStructured>>;
@@ -106,17 +106,12 @@ inline BlockSize2D find_block_size_structured_fp8(
     };
     if (mn_class(candidate) < mn_class(current)) return current;
 
-    const size_t inner = Triangular ? size_t(inner_block()) : 1U;
-    double old_bytes   = fp8_structured_block_bytes<TStructured, TFull, TC, N, Triangular, common::isCUDA>(
-        s, f, current, left, upper, unit, inner, fastmode);
-    if constexpr (common::isCUDA && common::isComplex<TStructured> && !common::fp8_plan::mixed_complex(N)) {
-        old_bytes = std::min(old_bytes,
-                             fp8_structured_block_bytes<TStructured, TFull, TC, N, Triangular, false>(
-                                 s, f, current, left, upper, unit, inner, fastmode));
-    }
-    const double new_bytes = fp8_structured_block_bytes<TStructured, TFull, TC, N, Triangular, common::isCUDA>(
-        s, f, candidate, left, upper, unit, inner, fastmode);
-    return new_bytes < old_bytes ? candidate : current;
+    const size_t inner  = Triangular ? fp8_cost_tile<Func::trmm>() : 1U;
+    const auto estimate = [&]<bool SharedSegments>(const BlockSize2D &b) {
+        return fp8_structured_block_bytes<TStructured, TFull, TC, N, Triangular, SharedSegments>(
+            s, f, b, left, upper, unit, inner, fastmode);
+    };
+    return fp8_safe_block_reduces_traffic<TStructured, N>(current, candidate, estimate) ? candidate : current;
 }
 
 } // namespace gemmul8::oz2::core

@@ -84,6 +84,7 @@ static inline gemmul8::hook::ScaledOperandKey make_trmm_A_key(
     const void *A,
     int64_t order,
     int64_t lda,
+    cublasSideMode_t side,
     cublasFillMode_t uplo,
     cublasOperation_t trans,
     cublasDiagType_t diag,
@@ -99,6 +100,7 @@ static inline gemmul8::hook::ScaledOperandKey make_trmm_A_key(
         .op          = trans,
         .uplo        = uplo,
         .diag        = diag,
+        .routine     = gemmul8::hook::hook_op_from_trmm_side(side),
         .matrix_kind = gemmul8::hook::MatrixKind::Triangular,
         .scalar_kind = gemmul8::hook::scalar_kind_v<T>,
         .backend     = backend,
@@ -113,6 +115,7 @@ static inline gemmul8::hook::ScaledOperandKey make_trmm_B_key(
     int64_t m,
     int64_t n,
     int64_t ldb,
+    cublasSideMode_t side,
     int num_moduli,
     bool fastmode,
     gemmul8::Backend backend //
@@ -125,6 +128,7 @@ static inline gemmul8::hook::ScaledOperandKey make_trmm_B_key(
         .op          = CUBLAS_OP_N,
         .uplo        = CUBLAS_FILL_MODE_FULL,
         .diag        = CUBLAS_DIAG_NON_UNIT,
+        .routine     = gemmul8::hook::hook_op_from_trmm_side(side),
         .matrix_kind = gemmul8::hook::MatrixKind::General,
         .scalar_kind = gemmul8::hook::scalar_kind_v<T>,
         .backend     = backend,
@@ -366,11 +370,11 @@ static inline cublasStatus_t run_gemmul8_trmm_emulation(const TrmmArgs<T> &a, co
     const int64_t orderA = trmm_order_A(a.side, a.m, a.n);
 
     const auto keyA = make_trmm_A_key<T>(
-        a.A, orderA, a.lda, a.uplo, a.trans, a.diag,
+        a.A, orderA, a.lda, a.side, a.uplo, a.trans, a.diag,
         env.num_moduli, env.fastmode, env.backend);
 
     const auto keyB = make_trmm_B_key<T>(
-        a.B, a.m, a.n, a.ldb,
+        a.B, a.m, a.n, a.ldb, a.side,
         env.num_moduli, env.fastmode, env.backend);
 
     const bool skipA = gemmul8::hook::can_skip_scaled_operand_locked(*sp, keyA, workA, ws_config.enable_skipA);
@@ -394,8 +398,10 @@ static inline cublasStatus_t run_gemmul8_trmm_emulation(const TrmmArgs<T> &a, co
 
     if (st != CUBLAS_STATUS_SUCCESS) return st;
 
-    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA);
-    gemmul8::hook::update_scaled_operand_locked(*sp, keyB, workB);
+    gemmul8::hook::update_scaled_operand_locked(*sp, keyA, workA, ws_config.enable_skipA);
+    gemmul8::hook::update_scaled_operand_locked(*sp, keyB, workB, ws_config.enable_skipB);
+    // In-place TRMM overwrites the input, even when this call used no cache buffers.
+    if (a.B == a.C) gemmul8::hook::invalidate_scaled_operand_input_locked(*sp, a.B);
 
     return CUBLAS_STATUS_SUCCESS;
 }
@@ -421,11 +427,14 @@ static inline cublasStatus_t trmm_common_impl(
     HookTrmmEnv env{};
     TrmmTraits<T>::get_env(OP, env.num_moduli, env.fastmode, env.enable_skipA, env.enable_skipB);
     env.backend = gemmul8::hook::requested_backend(OP);
-    if (!gemmul8::hook::backend_is_built(env.backend)) return call_native();
 
     constexpr int num_moduli_min = 2;
     constexpr int num_moduli_max = gemmul8::hook::num_moduli_threshold<T>;
-    if (env.num_moduli < num_moduli_min || num_moduli_max < env.num_moduli) return call_native();
+    if (!gemmul8::hook::backend_is_built(env.backend) ||
+        env.num_moduli < num_moduli_min || num_moduli_max < env.num_moduli) {
+        if (B == C) return gemmul8::hook::call_native_inplace(handle, B, m, n, call_native);
+        return call_native();
+    }
 
     if (m < 0 || n < 0) return CUBLAS_STATUS_INVALID_VALUE;
     if (m == 0 || n == 0) return CUBLAS_STATUS_SUCCESS;

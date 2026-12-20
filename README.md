@@ -6,10 +6,13 @@ GEMMul8 is a library for emulating GEMM using low-precision matrix engines, incl
 The current version extends this GEMM emulation framework to several BLAS-like Level-3 matrix operations, including symmetric, Hermitian, triangular, and triangular-solve routines.
 
 The library is based on the Ozaki Scheme II and supports selectable INT8- or FP8-based emulation backends within each supported routine.
-This design enables bit-wise reproducible results while using low-precision matrix engines for high-throughput computation.
+For bitwise reproducibility of the results across CUDA and HIP, see [Numerical Reproducibility](#numerical-reproducibility).
 
 - [Technical Overview](#technical-overview)
   - [Scaling Modes](#scaling-modes)
+  - [Numerical Reproducibility](#numerical-reproducibility)
+    - [Conditions](#conditions)
+    - [Limitations](#limitations)
   - [Accuracy Guidelines](#accuracy-guidelines)
   - [Complex-valued operations](#complex-valued-operations)
 - [Requirements](#requirements)
@@ -81,6 +84,32 @@ Fast mode is recommended for most cases.
 
 For accurate mode (`fastmode = false`), GEMMul8 uses the scaling method described in [Uchino et al. (2026)](https://doi.org/10.1145/3731599.3767539).
 When the input matrices have a wide dynamic range, accurate mode is more likely to provide higher accuracy than fast mode, particularly with the FP8 backend.
+
+### Numerical Reproducibility
+
+Under the conditions below, GEMMul8 guarantees bitwise-identical results across CUDA and HIP for all emulated operations except TRSM.
+The guarantee covers the output elements updated by each operation.
+
+| Backend | Fast mode | Accurate mode |
+| :------ | :-------: | :-----------: |
+| INT8    |    Yes    |      Yes      |
+| FP8     |    Yes    |      No       |
+
+In fast mode, the FP8 guarantee includes comparisons between OCP and FNUZ (AMD CDNA 3).
+
+#### Conditions
+
+- Both runs use the same GEMMul8 version, operation, dimensions, data types, layouts, and operation flags (including `side`, `uplo`, `trans`, and `diag`, as applicable).
+- All input values used by the operation, including scalars, are finite and bitwise identical.
+- Both runs use the same emulation backend, `num_moduli`, scaling mode, and scalar pointer mode.
+- Both runs use the same [memory-saving mode](#memory-saving-mode) and, if enabled, the same workspace limit.
+- Both runs use the same operand reuse settings. Reused operands must have the same preprocessing history and remain valid for the current operation.
+- No overflow occurs during the computation. Both GPUs use the same rounding rules and handle subnormal numbers identically.
+
+#### Limitations
+
+- FP8 in accurate mode: Scaling exponents can depend on the FP8 format and the accumulation order of the FP8 matrix products used for scaling.
+- TRSM: The guarantee applies only to individual emulated GEMM updates with identical inputs and settings. Diagonal block sizes can vary by GPU architecture. The results of diagonal block solves performed by cuBLAS or hipBLAS can also vary by GPU architecture and library version.
 
 ### Accuracy Guidelines
 
@@ -536,6 +565,14 @@ The compact size arguments are interpreted as follows.
 | `trmm` with `side == RIGHT`         | `workSize(m, n, n, ...)`    |
 | `trtrmm`                            | `workSize(n, n, n, ...)`    |
 
+For `symm`, `hemm`, and `trmm`, `A` is the structured matrix and `B` is the full matrix.
+Pass the reuse flags and read `workSizeA` and `workSizeB` in that order for either side.
+For square outputs, the compact query cannot distinguish between the two sides.
+It reserves enough space for either operand to occupy the padded left-hand buffer.
+Query the sizes again after upgrading, especially if you allocate separate buffers for `A` and `B`.
+
+Use the same backend, operation, real or complex type, `num_moduli`, reuse settings, and `fastmode` in the query and the computation.
+
 For `trsm`, use `workSizeTrsm(handle, ...)` for a standard BLAS handle or `workSizeTrsmLt(handle, ...)` for an Lt handle.
 The returned workspace size depends on `side`, `m`, `n`, `num_moduli`, the selected backend, the element type, and the TRSM block-size setting associated with the specified handle.
 
@@ -557,6 +594,9 @@ const size_t worksize =
 #### Memory-saving mode
 
 GEMMul8 can reduce the workspace required by BLAS-like operations by internally blocking the operation.
+CUDA and HIP use the same workspace estimates and selection criteria for memory-saving blocks.
+For FP8 GEMM, both platforms include space for the pointer arrays used by CUDA in the workspace estimate.
+
 Memory saving is configured independently for each BLAS/Lt handle:
 
 ```cpp
@@ -584,16 +624,18 @@ gemmul8::set_max_worksize(handle, 0);
 In this case, GEMMul8 uses the default/full workspace even if memory saving is enabled.
 Skip scaling/reuse remains disabled while memory saving itself is enabled.
 
-For a simple direct-mode memory-saving allocation, the caller can allocate a single `work` buffer:
+The following example allocates a single `work` buffer for real GEMM with the INT8 backend.
 
 ```cpp
 const size_t limit = size_t(4) << 30;
 gemmul8::set_memory_saving(handle, true);
 gemmul8::set_max_worksize(handle, limit);
 
-const size_t full_worksize = gemmul8::workSize(m, n, k, num_moduli);
+const size_t full_worksize =
+    gemmul8::workSize<false, gemmul8::Backend::INT8, gemmul8::Func::gemm>(
+        m, n, k, num_moduli, false, false, nullptr, nullptr, fastmode);
 
-const size_t allocated_worksize = std::min(full_worksize, limit);
+const size_t allocated_worksize = limit == 0 ? full_worksize : std::min(full_worksize, limit);
 
 void *work = nullptr;
 cudaMalloc(&work, allocated_worksize);
@@ -670,7 +712,7 @@ It applies to routines that expose `workA`, `workB`, `enable_skip_scalA`, `enabl
 > For correctness, the following conditions **must all hold** between consecutive calls:
 >
 > 1. The effective dimensions of the reused input matrix must be identical to those in the previous call.
-> 2. The operation type (`CUBLAS_OP_N` / `CUBLAS_OP_C` / `CUBLAS_OP_T`) for `A`/`B` must be the same as before.
+> 2. The operand must retain its role and operation flags. For SYMM, HEMM, and TRMM, changing `side` requires preprocessing both operands again.
 > 3. The value of `num_moduli` must remain unchanged.
 > 4. The `fastmode` setting must be identical to that of the previous call.
 > 5. The contents of `A`/`B` in device memory must not be modified between calls.
@@ -708,23 +750,24 @@ cublasHandle_t cublas_handle;
 cublasCreate(&cublas_handle);
 
 // 2. Settings
-const unsigned num_moduli = 14u;
-const bool fastmode = false;
+const int num_moduli = 14;
+const bool fastmode = true;
 
 bool enable_skip_scalA = false;
 bool enable_skip_scalB = true;
 bool skip_scalA = false;
 bool skip_scalB = false;
 
-// 3. Matrix shapes
+// 3. Matrix shapes. Both A buffers use the same lda, with lda >= 64.
 const size_t m1 = 64, n1 = 10, k1 = 10; // 1st GEMM: 64×10 × 10×10
 const size_t m2 = 20, n2 = 10, k2 = 10; // 2nd GEMM: 20×10 × 10×10
 
 // 4. Allocate workspace
 size_t worksizeA, worksizeB;
-const size_t worksize = gemmul8::workSize(
-    std::max(m1, m2), std::max(n1, n2), std::max(k1, k2), num_moduli,
-    enable_skip_scalA, enable_skip_scalB, &worksizeA, &worksizeB);
+const size_t worksize =
+    gemmul8::workSize<false, gemmul8::Backend::INT8, gemmul8::Func::gemm>(
+        std::max(m1, m2), std::max(n1, n2), std::max(k1, k2), num_moduli,
+        enable_skip_scalA, enable_skip_scalB, &worksizeA, &worksizeB, fastmode);
 
 void *work;
 cudaMalloc(&work, worksize);
@@ -751,8 +794,8 @@ gemmul8::gemm(cublas_handle,
 skip_scalB = true;
 gemmul8::gemm(cublas_handle,
               CUBLAS_OP_N, CUBLAS_OP_N,
-              m1, n1, k1,
-              &alpha, devA1, lda,
+              m2, n2, k2,
+              &alpha, devA2, lda,
               devB, ldb,
               &beta, devC, ldc,
               num_moduli, fastmode, (void*)work_rem, (void*)workA, (void*)workB,
@@ -1063,25 +1106,24 @@ The workspaces are released when the corresponding handle is destroyed.
 
 > [!IMPORTANT]
 >
-> Skip scaling/reuse is disabled while memory saving is enabled.
-> Therefore, `GEMMUL8_SKIP_SCALE_A=1` and `GEMMUL8_SKIP_SCALE_B=1` have no preprocessing-reuse effect while memory saving is enabled for the corresponding handle.
->
-> When memory saving is disabled, `GEMMUL8_SKIP_SCALE_A=1` and/or `GEMMUL8_SKIP_SCALE_B=1` enables automatic reuse of already-preprocessed intermediate data for `A` and/or `B` within the hook, when it is safe according to the cache conditions below.
-> The decision is based on pointer identity and cached metadata only. The hook does not verify the contents of `A` or `B`.
+> The hook tracks reuse independently for each operand on each BLAS handle.
+> `GEMMUL8_SKIP_SCALE_A=1` enables reuse of A. `GEMMUL8_SKIP_SCALE_B=1` enables reuse of B.
+> Memory-saving mode disables both, even when the full workspace fits or the workspace limit is zero.
 
-Automatic skipping for `A` or `B` is enabled only when all of the following hold between consecutive calls:
+When an emulated call preprocesses an operand with reuse disabled, the hook discards that operand's cache entry.
+After that, the first emulated call with reuse enabled preprocesses the operand again and caches the result.
 
-1. `GEMMUL8_SKIP_SCALE_A=1` and/or `GEMMUL8_SKIP_SCALE_B=1`.
-2. The emulation path is taken in both calls.
-3. The same BLAS handle is used.
-4. The same emulation backend is used.
-5. The same `fastmode` setting is used.
-6. The same `num_moduli` is used.
-7. The effective dimensions and operation flags of the reused operand are identical.
-8. The reused operand has the same device pointer and leading dimension as before.
-9. The internal cached workspace pointer for the reused operand is unchanged.
+An emulated call can skip preprocessing for an operand only if all of the following hold.
 
-If any condition differs, the hook performs preprocessing again for that operand.
+- Reuse was enabled for that operand when the entry was created and is enabled for the current call.
+- The BLAS handle, operation, emulation backend, `num_moduli`, and `fastmode` match.
+- The data type, effective dimensions, flags that affect preprocessing, device pointer, and leading dimension match.
+- The same internal workspace still holds the preprocessed data, and the input contents are unchanged.
+
+SYRK and HERK cache only A. TRSM does not cache either input.
+For SYMM, HEMM, and TRMM, changing `side` forces the hook to preprocess both operands again, even for square matrices.
+In accurate mode, changing `uplo` also requires fresh preprocessing for SYRK, HERK, SYRKX, and HERKX.
+In-place TRMM (`B == C`) and TRSM overwrite B. On success, the hook discards all entries on the same handle whose input pointer matches B, including when the call falls back to native BLAS.
 
 > [!TIP]
 >
@@ -1090,8 +1132,8 @@ If any condition differs, the hook performs preprocessing again for that operand
 
 > [!CAUTION]
 >
-> Skip scaling assumes that the contents of `A` or `B` remain unchanged in GPU memory.
-> If `A` or `B` data are modified between routine calls, do not rely on skipping.
+> The hook compares pointers and metadata. It does not check matrix contents.
+> If another kernel or handle changes an input at the same address, disable reuse for that operand on its next emulated call.
 
 > [!NOTE]
 >

@@ -3,22 +3,15 @@
 #include "../../common/common.hpp"
 #include "../../common/table.hpp"
 #include "find_max.hpp"
+#include "../general/calc_sft_common.hpp"
 #include "config.hpp"
 
 namespace gemmul8::scaling::fast {
 
-inline constexpr float u2 = 0x1.0000000000000p-23F; // 2^-23
-
 template <Backend BACKEND, unsigned NUM_MODULI, typename T, bool COMPLEX = false, bool HERK = false>
 __device__ __forceinline__ int32_t calc_sft(T vecnrm) {
-    if (vecnrm == T(0.0)) return 0;
-    const int32_t exponent = common::Tilogb<T>(vecnrm);
-    const float vecnrmf    = common::float_ru<T>(common::Tscalbn<T>(vecnrm, -exponent));
-    const float exponent2  = exponent * 0.5f;
-    constexpr float log2P  = common::table::log2P<BACKEND, NUM_MODULI, COMPLEX, HERK>;
-    const float mu0        = __fsub_rd(log2P, exponent2);
-    const float mu1        = __fadd_ru(__log2f(vecnrmf) * 0.5f, u2);
-    return __float2int_rd(__fsub_rd(mu0, mu1));
+    constexpr float p = common::table::log2P<BACKEND, NUM_MODULI, COMPLEX, HERK>;
+    return calc_sft_common::fast<calc_sft_common::make_key(p)>(vecnrm);
 }
 
 template <typename T, Backend BACKEND, unsigned NUM_MODULI,

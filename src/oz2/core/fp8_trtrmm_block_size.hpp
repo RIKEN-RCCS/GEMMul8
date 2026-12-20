@@ -142,8 +142,7 @@ inline double fp8_trtrmm_block_bytes(
 template <typename TA, typename TB, typename TC, unsigned N, class Fits, class FitsNoGemm>
 inline size_t select_fp8_trtrmm_block(
     size_t n, size_t current, bool upperA, bool upperB, bool unitA, bool unitB,
-    size_t inner_trtrmm, size_t inner_trmm, bool fastmode,
-    Fits &&fits, FitsNoGemm &&fits_no_gemm //
+    bool fastmode, Fits &&fits, FitsNoGemm &&fits_no_gemm //
 ) {
     constexpr size_t safe = fp8_k_safe_v<N, common::isComplex<TA>>;
     if (!current || current <= safe) return current;
@@ -157,16 +156,15 @@ inline size_t select_fp8_trtrmm_block(
         performance_class(candidate, BLOCK_TARGET_MN) < performance_class(current, BLOCK_TARGET_MN)) {
         return current;
     }
-    double old_bytes = fp8_trtrmm_block_bytes<TA, TB, TC, N, common::isCUDA>(
-        n, current, upperA, upperB, unitA, unitB, inner_trtrmm, inner_trmm, fastmode);
-    if constexpr (common::isCUDA && common::isComplex<TA> && !common::fp8_plan::mixed_complex(N)) {
-        old_bytes = std::min(old_bytes,
-                             fp8_trtrmm_block_bytes<TA, TB, TC, N, false>(
-                                 n, current, upperA, upperB, unitA, unitB, inner_trtrmm, inner_trmm, fastmode));
-    }
-    const double new_bytes = fp8_trtrmm_block_bytes<TA, TB, TC, N, common::isCUDA>(
-        n, candidate, upperA, upperB, unitA, unitB, inner_trtrmm, inner_trmm, fastmode);
-    return new_bytes < old_bytes ? candidate : current;
+    const auto a              = upperA ? CUBLAS_FILL_MODE_UPPER : CUBLAS_FILL_MODE_LOWER;
+    const auto b              = upperB ? CUBLAS_FILL_MODE_UPPER : CUBLAS_FILL_MODE_LOWER;
+    const size_t inner_trtrmm = fp8_cost_tile<Func::trtrmm>(a, b);
+    const size_t inner_trmm   = fp8_cost_tile<Func::trmm>(a, b);
+    const auto estimate       = [&]<bool SharedSegments>(size_t block) {
+        return fp8_trtrmm_block_bytes<TA, TB, TC, N, SharedSegments>(
+            n, block, upperA, upperB, unitA, unitB, inner_trtrmm, inner_trmm, fastmode);
+    };
+    return fp8_safe_block_reduces_traffic<TA, N>(current, candidate, estimate) ? candidate : current;
 }
 
 } // namespace gemmul8::oz2::core

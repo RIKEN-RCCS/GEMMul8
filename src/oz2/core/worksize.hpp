@@ -7,7 +7,7 @@
 namespace gemmul8::oz2::core {
 
 // gemm, symm, syr2k, syrkx, trmm, hemm, her2k, herkx, trtrmm
-template <bool is_Complex, Backend BACKEND, common::MatMulKind KIND>
+template <bool is_Complex, Backend BACKEND, common::MatMulKind KIND, bool SIDE_DEPENDENT = false>
 inline size_t workSize(
     size_t m, size_t n, size_t k, unsigned NUM_MODULI,
     bool enable_skip_scalA, bool enable_skip_scalB,
@@ -23,7 +23,7 @@ inline size_t workSize(
     const size_t k_pad          = common::padding(k);
     const size_t n_work         = (KIND == common::MatMulKind::Trtrmm) ? n_pad : n;
     const size_t sizeA          = k_pad * m_pad;
-    const size_t sizeB          = k_pad * n_work;
+    const size_t sizeB          = (SIDE_DEPENDENT && m == n) ? sizeA : k_pad * n_work;
     const size_t sizeC          = m_pad * n_work;
     const size_t size_vecA      = m_pad;
     const size_t size_vecB      = n_pad;
@@ -40,9 +40,8 @@ inline size_t workSize(
         num_B_lo += (enable_skip_scalB && !fastmode) ? 1u : 0u;
     }
 
-    constexpr bool use_pointer_arrays = common::isCUDA && (BACKEND == Backend::FP8) && (KIND == common::MatMulKind::Gemm);
-
-    using Layout = product_workspace<BACKEND, is_Complex, false, use_pointer_arrays>;
+    constexpr bool reserve_pointer_arrays = (BACKEND == Backend::FP8) && (KIND == common::MatMulKind::Gemm);
+    using Layout                          = product_workspace<BACKEND, is_Complex, false, reserve_pointer_arrays>;
 
     size_t total_size_A = common::PAD_SIZE - 1;
     size_t total_size_B = common::PAD_SIZE - 1;
