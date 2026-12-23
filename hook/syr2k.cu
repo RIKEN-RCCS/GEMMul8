@@ -376,6 +376,9 @@ static inline cublasStatus_t syr2k_common_impl(
     if (n == 0) return CUBLAS_STATUS_SUCCESS;
     if (k == 0) return call_native();
 
+    // cuBLAS accepts CUBLAS_OP_C as an alias of CUBLAS_OP_T
+    if (trans == CUBLAS_OP_C) trans = CUBLAS_OP_T;
+
     const cublasStatus_t st_param = validate_syr2k_params(
         handle, uplo, trans, n, k,
         alpha, A, lda, B, ldb, beta, C, ldc);
